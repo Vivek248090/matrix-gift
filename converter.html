@@ -15,7 +15,7 @@ canvas{background:#000;width:100%;max-width:288px;display:block;margin:12px auto
 </style>
 </head>
 <body>
-<h3>Matrix converter</h3>
+<h3>Matrix converter v3</h3>
 <input type="file" id="file" accept="video/*,image/*">
 <label for="fps">Frames per second</label>
 <select id="fps"><option>8</option><option selected>10</option><option>12</option><option>15</option></select>
@@ -150,8 +150,10 @@ $('go').onclick = async () => {
   const fps = +$('fps').value, start = Math.max(0, +$('start').value || 0), len = Math.min(60, Math.max(1, +$('len').value || 10));
   $('dl').hidden = true; clearInterval(timer);
   try {
-    const photo = file.type.startsWith('image/') && file.type !== 'image/gif';
-    const fr = photo ? await fromImage(file) : file.type === 'image/gif' ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name);
+    const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
+    const photo = !isVideo && !isGif;
+    const fr = photo ? await fromImage(file) : isGif ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
     if (!fr.length) throw new Error('No frames. Check the start time.');
     const rate = photo ? 1 : fps;
     out = encode(fr, rate);
