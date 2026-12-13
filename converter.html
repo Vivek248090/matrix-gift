@@ -15,7 +15,7 @@ canvas{background:#000;width:100%;max-width:288px;display:block;margin:12px auto
 </style>
 </head>
 <body>
-<h3>Matrix converter v3</h3>
+<h3>Matrix converter v4</h3>
 <input type="file" id="file" accept="video/*,image/*">
 <label for="fps">Frames per second</label>
 <select id="fps"><option>8</option><option selected>10</option><option>12</option><option>15</option></select>
@@ -33,6 +33,9 @@ canvas{background:#000;width:100%;max-width:288px;display:block;margin:12px auto
 <input id="sat" type="range" min="0.8" max="2.2" step="0.05" value="1.4">
 <label for="shp">Sharpen</label>
 <input id="shp" type="range" min="0" max="2" step="0.1" value="0.8">
+<label for="vig">Dim the edges (focus on the center)</label>
+<input id="vig" type="range" min="0" max="1" step="0.05" value="0">
+<label><input id="auto" type="checkbox" checked style="width:auto"> Auto levels (photos only)</label>
 <label for="start">Start (seconds)</label>
 <input id="start" type="number" min="0" step="0.5" value="0">
 <label for="len">Length (seconds, max 60)</label>
@@ -68,6 +71,14 @@ function crop(src, sw, sh) {
     const q = (y * W + x) * 4;
     o[q] = r >> 4; o[q + 1] = g >> 4; o[q + 2] = b >> 4; o[q + 3] = 255;
   }
+  if (window.photoMode && $('auto').checked) {
+    const L = [];
+    for (let i = 0; i < W * W; i++) L.push(0.299 * o[i * 4] + 0.587 * o[i * 4 + 1] + 0.114 * o[i * 4 + 2]);
+    L.sort((p, q) => p - q);
+    const lo = L[12], k = 255 / Math.max(40, L[563] - lo);
+    for (let i = 0; i < W * W; i++) for (let c = 0; c < 3; c++) o[i * 4 + c] = (o[i * 4 + c] - lo) * k;
+  }
+  const V = +$('vig').value;
   const a = o.slice(), A = +$('shp').value, C = +$('con').value, S = +$('sat').value;
   const at = (xx, yy, c) => a[(Math.min(W - 1, Math.max(0, yy)) * W + Math.min(W - 1, Math.max(0, xx))) * 4 + c];
   for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
@@ -77,7 +88,8 @@ function crop(src, sw, sh) {
       n[c] = (a[q + c] + A * (a[q + c] - bl) - 128) * C + 128;
     }
     const g = 0.299 * n[0] + 0.587 * n[1] + 0.114 * n[2];
-    for (let c = 0; c < 3; c++) o[q + c] = g + (n[c] - g) * S;
+    const dx = (x - 11.5) / 11.5, dy = (y - 11.5) / 11.5, vf = 1 - V * (dx * dx + dy * dy) / 2;
+    for (let c = 0; c < 3; c++) o[q + c] = (g + (n[c] - g) * S) * vf;
   }
   return o;
 }
@@ -153,6 +165,7 @@ $('go').onclick = async () => {
     const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name);
     const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
     const photo = !isVideo && !isGif;
+    window.photoMode = photo;
     const fr = photo ? await fromImage(file) : isGif ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
     if (!fr.length) throw new Error('No frames. Check the start time.');
     const rate = photo ? 1 : fps;
