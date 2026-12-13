@@ -16,7 +16,7 @@ canvas{background:#000;width:100%;max-width:288px;display:block;margin:12px auto
 </head>
 <body>
 <h3>Matrix converter</h3>
-<input type="file" id="file" accept="video/*,image/gif">
+<input type="file" id="file" accept="video/*,image/*">
 <label for="fps">Frames per second</label>
 <select id="fps"><option>8</option><option selected>10</option><option>12</option><option>15</option></select>
 <label for="crop">Crop</label>
@@ -118,6 +118,14 @@ async function fromGif(file, fps, start, len) {
   return res;
 }
 
+async function fromImage(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch (e) { throw new Error('Cannot read this image. Use a JPG or PNG.'); }
+  const px = crop(bmp, bmp.width, bmp.height);
+  bmp.close();
+  return [px];
+}
+
 function encode(fr, fps) {
   const buf = new Uint8Array(8 + fr.length * 1152);
   buf.set([77, 88, 1, fps, fr.length & 255, fr.length >> 8, 0, 0]);
@@ -142,13 +150,15 @@ $('go').onclick = async () => {
   const fps = +$('fps').value, start = Math.max(0, +$('start').value || 0), len = Math.min(60, Math.max(1, +$('len').value || 10));
   $('dl').hidden = true; clearInterval(timer);
   try {
-    const fr = file.type === 'image/gif' ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
+    const photo = file.type.startsWith('image/') && file.type !== 'image/gif';
+    const fr = photo ? await fromImage(file) : file.type === 'image/gif' ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
     if (!fr.length) throw new Error('No frames. Check the start time.');
-    out = encode(fr, fps);
+    const rate = photo ? 1 : fps;
+    out = encode(fr, rate);
     name = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 20) || 'clip';
     const ok = out.length <= MAX;
     $('info').textContent = fr.length + ' frames, ' + Math.round(out.length / 1024) + ' KB' + (ok ? '' : ' - too big for the matrix, shorten it or lower the fps');
-    preview(fr, fps);
+    preview(fr, rate);
     $('dl').hidden = !ok;
   } catch (e) { $('info').textContent = e.message; }
 };
