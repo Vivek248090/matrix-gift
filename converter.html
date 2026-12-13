@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Matrix converter</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px system-ui;margin:16px auto;max-width:480px;padding:0 12px}
+label{display:block;margin:10px 0 2px;font-size:14px;opacity:.7}
+input,select,button{font:inherit;padding:8px;width:100%;box-sizing:border-box}
+button{margin-top:12px}
+canvas{background:#000;width:100%;max-width:288px;display:block;margin:12px auto;border-radius:8px;image-rendering:pixelated}
+#info{font-size:14px;opacity:.8;min-height:20px}
+</style>
+</head>
+<body>
+<h3>Matrix converter</h3>
+<input type="file" id="file" accept="video/*,image/gif">
+<label for="fps">Frames per second</label>
+<select id="fps"><option>8</option><option selected>10</option><option>12</option><option>15</option></select>
+<label for="crop">Crop</label>
+<select id="crop"><option value="fill">Fill (crop the edges)</option><option value="fit">Fit (black bars)</option></select>
+<label for="start">Start (seconds)</label>
+<input id="start" type="number" min="0" step="0.5" value="0">
+<label for="len">Length (seconds, max 60)</label>
+<input id="len" type="number" min="1" max="60" step="0.5" value="10">
+<button id="go">Convert</button>
+<canvas id="pv" width="24" height="24"></canvas>
+<div id="info"></div>
+<button id="dl" hidden>Download .mxv</button>
+<script>
+const $ = id => document.getElementById(id), W = 24, MAX = 1300000;
+let out = null, name = 'clip', timer = null;
+const big = document.createElement('canvas');
+big.width = big.height = 96;
+const bc = big.getContext('2d', { willReadFrequently: true });
+bc.imageSmoothingQuality = 'high';
+
+function crop(src, sw, sh) {
+  bc.fillStyle = '#000'; bc.fillRect(0, 0, 96, 96);
+  if ($('crop').value === 'fill') {
+    const s = Math.min(sw, sh);
+    bc.drawImage(src, (sw - s) / 2, (sh - s) / 2, s, s, 0, 0, 96, 96);
+  } else {
+    const k = 96 / Math.max(sw, sh), w = sw * k, h = sh * k;
+    bc.drawImage(src, 0, 0, sw, sh, (96 - w) / 2, (96 - h) / 2, w, h);
+  }
+  const d = bc.getImageData(0, 0, 96, 96).data, o = new Uint8ClampedArray(W * W * 4);
+  for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+    let r = 0, g = 0, b = 0;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+      const p = ((y * 4 + j) * 96 + x * 4 + i) * 4;
+      r += d[p]; g += d[p + 1]; b += d[p + 2];
+    }
+    const q = (y * W + x) * 4;
+    o[q] = r >> 4; o[q + 1] = g >> 4; o[q + 2] = b >> 4; o[q + 3] = 255;
+  }
+  return o;
+}
+
+async function fromVideo(file, fps, start, len) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  v.src = URL.createObjectURL(file);
+  await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error('Cannot read this video')); });
+  const end = Math.min(v.duration, start + len), fr = [];
+  for (let t = start; t < end; t += 1 / fps) {
+    await new Promise(ok => { v.onseeked = ok; v.currentTime = Math.max(t, 0.001); });
+    fr.push(crop(v, v.videoWidth, v.videoHeight));
+    $('info').textContent = 'Reading ' + Math.round((t - start) / (end - start) * 100) + '%';
+  }
+  URL.revokeObjectURL(v.src);
+  return fr;
+}
+
+async function fromGif(file, fps, start, len) {
+  if (!('ImageDecoder' in window)) throw new Error('GIFs need Chrome or Edge. Or convert the GIF to MP4 first.');
+  const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: 'image/gif' });
+  await dec.tracks.ready;
+  const n = dec.tracks.selectedTrack.frameCount, fs = [];
+  let t = 0;
+  for (let i = 0; i < n; i++) {
+    const { image } = await dec.decode({ frameIndex: i });
+    const d = (image.duration || 100000) / 1e6;
+    fs.push({ t0: t, px: crop(image, image.displayWidth, image.displayHeight) });
+    t += d; image.close();
+  }
+  const end = Math.min(t, start + len), res = [];
+  let k = 0;
+  for (let s = start; s < end; s += 1 / fps) {
+    while (k + 1 < fs.length && fs[k + 1].t0 <= s) k++;
+    res.push(fs[k].px);
+  }
+  return res;
+}
+
+function encode(fr, fps) {
+  const buf = new Uint8Array(8 + fr.length * 1152);
+  buf.set([77, 88, 1, fps, fr.length & 255, fr.length >> 8, 0, 0]);
+  let o = 8;
+  for (const f of fr) for (let i = 0; i < 576; i++) {
+    const v = ((f[i * 4] >> 3) << 11) | ((f[i * 4 + 1] >> 2) << 5) | (f[i * 4 + 2] >> 3);
+    buf[o++] = v & 255; buf[o++] = v >> 8;
+  }
+  return buf;
+}
+
+function preview(fr, fps) {
+  clearInterval(timer);
+  const c = $('pv').getContext('2d');
+  let i = 0;
+  timer = setInterval(() => { c.putImageData(new ImageData(fr[i], W, W), 0, 0); i = (i + 1) % fr.length; }, 1000 / fps);
+}
+
+$('go').onclick = async () => {
+  const file = $('file').files[0];
+  if (!file) { $('info').textContent = 'Choose a file first'; return; }
+  const fps = +$('fps').value, start = Math.max(0, +$('start').value || 0), len = Math.min(60, Math.max(1, +$('len').value || 10));
+  $('dl').hidden = true; clearInterval(timer);
+  try {
+    const fr = file.type === 'image/gif' ? await fromGif(file, fps, start, len) : await fromVideo(file, fps, start, len);
+    if (!fr.length) throw new Error('No frames. Check the start time.');
+    out = encode(fr, fps);
+    name = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 20) || 'clip';
+    const ok = out.length <= MAX;
+    $('info').textContent = fr.length + ' frames, ' + Math.round(out.length / 1024) + ' KB' + (ok ? '' : ' - too big for the matrix, shorten it or lower the fps');
+    preview(fr, fps);
+    $('dl').hidden = !ok;
+  } catch (e) { $('info').textContent = e.message; }
+};
+
+$('dl').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([out]));
+  a.download = name + '.mxv';
+  a.click();
+};
+</script>
+</body>
+</html>
